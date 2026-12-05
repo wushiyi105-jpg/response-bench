@@ -8,6 +8,7 @@ version = "0.1.0"
 description = "业务任务模型盲评"
 requires-python = ">=3.10"
 dependencies = []
+authors = [{name = "大钊"}]
 
 [project.scripts]
 response-bench = "app.cli:main"
