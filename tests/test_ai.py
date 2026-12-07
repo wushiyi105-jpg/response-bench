@@ -83,7 +83,7 @@ class AITest(unittest.TestCase):
         messages = ai._messages("explain", record, {}, [])
         payload = json.loads(messages[1]["content"])
         self.assertEqual(payload["context"]["winner"], "B")
-        self.assertIn("models", payload["context"]["ranking"][0])
+        self.assertEqual(payload["context"]["ranking"][0]["model"], "B")
 
 
 if __name__ == "__main__":

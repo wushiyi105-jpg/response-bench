@@ -194,7 +194,7 @@ def _costs(raw: Any, models: list[dict[str, Any]]) -> list[dict[str, Any]]:
             continue
         parts = [part.strip() for part in line.split("|")]
         if len(parts) != 3:
-            raise ValueError(f"成本第 {line_no} 行必须为 模型 | 成本USD | 延迟ms")
+            raise ValueError(f"成本第 {line_no} 行格式必须为 模型 | 成本USD | 延迟ms")
         name = _text(parts[0], f"成本第 {line_no} 行模型名", 80)
         if name in found:
             raise ValueError(f"成本表模型重复：{name}")
