@@ -28,7 +28,7 @@ STATUS_CLASS = {
     "stale": "warn",
 }
 
-CAP_LABELS = {"judge": "判断", "explain": "解释", "generate": "生成", "observe": "观察"}
+CAP_LABELS = {"score": "模型评分", "judge": "判断", "explain": "解释", "generate": "生成", "observe": "观察"}
 
 
 def e(value: Any) -> str:
@@ -406,6 +406,7 @@ def detail_page(
         f'<p class="fact">{e(winner["label"])} · {e(winner["model"])}</p>'
         f'<p class="meta">{winner["score"]:.3f} 分 · ${winner["cost"]:.6f} · {winner["latency"]}ms · '
         f'与第二名差距 {float(result.get("margin") or 0):.3f}</p>'
+        f'<p class="meta">评分来源：{e("模型 · " + str(result.get("scored_by", "")) if result.get("score_source") == "model" else "手工 · " + str(result.get("scored_by", "")))}</p>'
         f'<p class="meta">{e(result.get("summary", ""))}</p>'
         if winner
         else '<p class="fact">尚未评分</p><p class="meta">评分前模型名不会出现在盲评区。</p>'
@@ -464,12 +465,13 @@ def detail_page(
   <input type="hidden" name="action" value="score">
   <label>逐项评分<textarea name="scores" rows="7" placeholder="A | 共情=4 | 清晰=5 | 可执行=4">{score_value}</textarea></label>
   <label>评分人<input name="note" value="{e(result.get('scored_by', '本机评审人'))}"></label>
-  <button class="btn" type="submit">保存评分并重算排名</button>
+  <p class="meta">这是手工评分路径，记录会标为 manual，不会伪装成模型评测完成。优先使用上方“模型评分”。</p>
+  <button class="btn secondary" type="submit">保存手工评分并重算排名</button>
 </form>
 <div class="card"><h3>评分项</h3><div class="table-wrap"><table><thead><tr><th>评分项</th><th>输入权重</th><th>归一化</th></tr></thead><tbody>{rubric_rows}</tbody></table></div>
 <p class="meta">同分时先比成本，再比延迟；评分只覆盖当前这批输出。</p></div>
 </section>
-<div class="section-head"><h2>四项模型能力</h2><span class="meta">本地规则或 BYOK 逐次确认</span></div>
+<div class="section-head"><h2>模型能力</h2><span class="meta">模型评分是主路径；BYOK 逐次确认，缺失时如实失败</span></div>
 <section class="grid two">{ai_forms}</section>
 {pending_panel}
 <div class="section-head"><h2>AI 运行</h2><a href="/app/ai">全部记录 →</a></div>{_run_rows(runs)}

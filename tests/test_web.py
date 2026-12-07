@@ -185,6 +185,13 @@ class WebTest(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertIn(run_id, body)
 
+    def test_local_model_score_is_explicitly_unavailable(self):
+        eval_id = self.create_eval()
+        status, _, body = self.request("POST", f"/app/evals/{eval_id}/ai/score", {})
+        self.assertEqual(status, 400)
+        self.assertIn("不可用", body)
+        self.assertEqual(self.store.get(eval_id)["result"]["status"], "awaiting_scores")
+
     def test_filter_and_invalid_score(self):
         eval_id = self.create_eval()
         status, _, body = self.request(

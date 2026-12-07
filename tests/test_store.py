@@ -126,6 +126,62 @@ class StoreTest(unittest.TestCase):
             self.assertEqual(len(gateway.calls), 1)
             self.assertNotIn("sk-test-secret", json.dumps(run, ensure_ascii=False))
 
+    def test_model_score_is_core_result_and_record_updates_atomically(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = make_store(Path(tmp))
+            item = store.save(domain.KIND, payload(), domain.create(payload()))
+            pending = ai.preview(store, item, "score")["pending"]
+            gateway = FakeGateway(
+                [
+                    {
+                        "scores": [
+                            {"label": "A", "criteria": {"共情": 3.5, "清晰": 4.5, "可执行": 4}, "note": "直接"},
+                            {"label": "B", "criteria": {"共情": 5, "清晰": 4.5, "可执行": 4.5}, "note": "完整"},
+                            {"label": "C", "criteria": {"共情": 2, "清晰": 3, "可执行": 2.5}, "note": "缺时限"},
+                        ],
+                        "summary": "B 最完整",
+                    }
+                ]
+            )
+            run = ai.confirm(store, pending["id"], item, gateway)["run"]
+            updated = store.get(item["id"])
+            self.assertEqual(updated["version"], 1)
+            self.assertEqual(updated["result"]["score_source"], "model")
+            self.assertEqual(updated["result"]["winner_label"], "B")
+            self.assertEqual(updated["result"]["scored_by"], "synthetic-model")
+            self.assertTrue(run["output"]["applied_to_record"])
+            self.assertEqual(store.get_pending(pending["id"])["status"], "completed")
+
+    def test_invalid_model_score_does_not_touch_record(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = make_store(Path(tmp))
+            item = store.save(domain.KIND, payload(), domain.create(payload()))
+            pending = ai.preview(store, item, "score")["pending"]
+            gateway = FakeGateway(
+                [
+                    {
+                        "scores": [
+                            {"label": "A", "criteria": {"共情": 3.5, "清晰": 4.5, "可执行": 4}},
+                            {"label": "B", "criteria": {"共情": 5, "清晰": 4.5, "可执行": 4.5}},
+                        ]
+                    }
+                ]
+            )
+            with self.assertRaisesRegex(ValueError, "缺少评分标签"):
+                ai.confirm(store, pending["id"], item, gateway)
+            self.assertEqual(store.get(item["id"])["version"], 0)
+            self.assertEqual(store.get(item["id"])["result"]["status"], "awaiting_scores")
+            self.assertEqual(store.get_pending(pending["id"])["status"], "failed")
+
+    def test_local_mode_refuses_to_fake_model_score(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Store(Path(tmp) / "app.db")
+            item = store.save(domain.KIND, payload(), domain.create(payload()))
+            with self.assertRaisesRegex(ValueError, "不可用"):
+                ai.preview(store, item, "score")
+            self.assertEqual(store.get(item["id"])["result"]["status"], "awaiting_scores")
+            self.assertEqual(store.run_counts()["total"], 0)
+
     def test_config_drift_invalidates_pending_without_calling_model(self):
         with tempfile.TemporaryDirectory() as tmp:
             store = make_store(Path(tmp))

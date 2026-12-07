@@ -19,6 +19,7 @@ SYSTEM_PROMPT = (
 )
 
 SCHEMAS = {
+    "score": '{"scores":[{"label":"A","criteria":{"评分项":4.5},"note":"依据"}],"summary":"..."}',
     "judge": '{"verdict":"usable|needs_tuning|blocked","risk":"low|medium|high","confidence":0.0,'
     '"findings":[{"qid":"标签","finding":"..."}],"missing":[],"next_action":"..."}',
     "explain": '{"title":"...","body":"...","citations":["标签"],"uncertainties":["..."]}',
@@ -87,6 +88,18 @@ def _messages(
                 "每次只选一个动作，最多 4 步",
             ],
         }
+    elif capability == "score":
+        prompt = {
+            "task": "按评分项为全部盲评输出打分",
+            "context": context,
+            "user_input": payload or {},
+            "rules": [
+                "每个盲评标签只能出现一次，且必须覆盖全部标签",
+                "每个评分项都必须给出 0 到 5 之间、0.5 步长的有限数字",
+                "评分只能依据盲评文本、评分项定义和成本/延迟，不得推断模型身份",
+                "note 用一句话说明扣分或给分依据",
+            ],
+        }
     else:
         prompt = {"task": capability, "context": context, "user_input": payload or {}}
     return [
@@ -137,6 +150,25 @@ def _json_block(text: str) -> dict[str, Any]:
 
 def parse_output(capability: str, text: str) -> dict[str, Any]:
     value = _json_block(text)
+    if capability == "score":
+        scores = value.get("scores")
+        if not isinstance(scores, list):
+            raise AIError("score.scores 必须是数组")
+        clean = []
+        for row in scores:
+            if not isinstance(row, dict):
+                raise AIError("score.scores 项必须是对象")
+            criteria = row.get("criteria")
+            if not isinstance(criteria, dict):
+                raise AIError("score.criteria 必须是对象")
+            clean.append(
+                {
+                    "label": str(row.get("label", "")).strip().upper(),
+                    "criteria": {str(key)[:40]: val for key, val in criteria.items()},
+                    "note": str(row.get("note", ""))[:500],
+                }
+            )
+        return {"scores": clean, "summary": str(value.get("summary", ""))[:800]}
     if capability == "judge":
         verdict = str(value.get("verdict", ""))
         risk = str(value.get("risk", ""))
@@ -209,6 +241,8 @@ def preview(
     records = store.context_records()
     ctx = store.config_context()
     if ctx["settings"]["mode"] == "local":
+        if capability == "score":
+            raise AIError("模型评分不可用：未配置 BYOK。手工评分会标注 manual，不能用本地规则冒充模型评分。")
         output = domain.local_output(capability, item)
         run = store.save_run(
             item["id"],
@@ -288,6 +322,18 @@ def confirm(
             "tool_history": claimed["tool_history"],
         }
         if claimed["capability"] != "observe":
+            record_result = None
+            if claimed["capability"] == "score":
+                record_result = domain.apply_model_scores(item["result"], output, request["model"])
+                output = {
+                    "scores": output["scores"],
+                    "summary": output.get("summary", ""),
+                    "winner": record_result["winner"],
+                    "winner_label": record_result["winner_label"],
+                    "margin": record_result["margin"],
+                    "score_source": "model",
+                    "applied_to_record": True,
+                }
             run = store.finish_pending(
                 claimed,
                 output,
@@ -296,6 +342,7 @@ def confirm(
                 input_tokens=result.input_tokens,
                 output_tokens=result.output_tokens,
                 input_data=input_data,
+                record_result=record_result,
             )
             return {"kind": "run", "run": run}
         store.assert_claim_current(claimed)

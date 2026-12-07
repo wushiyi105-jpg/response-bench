@@ -186,6 +186,80 @@ class DomainTest(unittest.TestCase):
         changed = {**item, "version": 1}
         self.assertNotEqual(domain.context_digest([item]), domain.context_digest([changed]))
 
+    def test_model_scores_are_validated_and_applied(self):
+        created = domain.create(payload())
+        model_scores = {
+            "scores": [
+                {"label": "A", "criteria": {"共情": 3.5, "清晰": 4.5, "可执行": 4}, "note": "直接但略短"},
+                {"label": "B", "criteria": {"共情": 5, "清晰": 4.5, "可执行": 4.5}, "note": "完整且给出时限"},
+                {"label": "C", "criteria": {"共情": 2, "清晰": 3, "可执行": 2.5}, "note": "缺少处理时限"},
+            ]
+        }
+        result = domain.apply_model_scores(created, model_scores, "synthetic-model")
+        self.assertEqual(result["score_source"], "model")
+        self.assertEqual(result["scored_by"], "synthetic-model")
+        self.assertEqual(result["winner_label"], "B")
+        self.assertEqual(result["score_notes"]["B"], "完整且给出时限")
+        self.assertEqual([row["label"] for row in result["ranking"]], ["B", "A", "C"])
+
+    def test_model_scores_reject_missing_unknown_and_out_of_range(self):
+        created = domain.create(payload())
+        base = {
+            "scores": [
+                {"label": "A", "criteria": {"共情": 3.5, "清晰": 4.5, "可执行": 4}},
+                {"label": "B", "criteria": {"共情": 5, "清晰": 4.5, "可执行": 4.5}},
+                {"label": "C", "criteria": {"共情": 2, "清晰": 3, "可执行": 2.5}},
+            ]
+        }
+        missing = {"scores": base["scores"][:2]}
+        with self.assertRaisesRegex(ValueError, "缺少评分标签"):
+            domain.apply_model_scores(created, missing, "synthetic-model")
+        unknown = {"scores": [dict(row) for row in base["scores"]]}
+        unknown["scores"][0]["label"] = "Z"
+        with self.assertRaisesRegex(ValueError, "标签不存在"):
+            domain.apply_model_scores(created, unknown, "synthetic-model")
+        out_of_range = {"scores": [dict(row) for row in base["scores"]]}
+        out_of_range["scores"][0] = {
+            "label": "A",
+            "criteria": {"共情": 5.5, "清晰": 4.5, "可执行": 4},
+        }
+        with self.assertRaisesRegex(ValueError, "0 到 5"):
+            domain.apply_model_scores(created, out_of_range, "synthetic-model")
+
+    def test_non_finite_numbers_are_rejected_everywhere(self):
+        for field in ("costs", "rubric"):
+            for token in ("NaN", "Infinity", "-Infinity"):
+                data = payload()
+                if field == "costs":
+                    data["costs"] = f"model-alpha | 0.0012 | 850\nmodel-beta | 0.0040 | 1200\nmodel-gamma | {token} | 600"
+                else:
+                    data["rubric"] = f"共情 | 0.4\n清晰 | 0.3\n可执行 | {token}"
+                with self.assertRaisesRegex(ValueError, "有限数字"):
+                    domain.create(data)
+        created = domain.create(payload())
+        for token in ("NaN", "Infinity", "-Infinity"):
+            with self.assertRaisesRegex(ValueError, "有限数字"):
+                domain.act(
+                    {"result": created},
+                    "score",
+                    {"scores": f"A | 共情={token} | 清晰=4 | 可执行=4\nB | 共情=5 | 清晰=4 | 可执行=4\nC | 共情=3 | 清晰=3 | 可执行=3"},
+                )
+
+    def test_scientific_notation_and_score_boundaries_are_accepted(self):
+        data = payload(
+            costs="model-alpha | 1e-3 | 800\nmodel-beta | 4e-3 | 1200\nmodel-gamma | 8e-4 | 600",
+            rubric="共情 | 4e-1\n清晰 | 3e-1\n可执行 | 3e-1",
+        )
+        created = domain.create(data)
+        result = domain.act(
+            {"result": created},
+            "score",
+            {"scores": "A | 共情=0 | 清晰=5 | 可执行=0\nB | 共情=5 | 清晰=5 | 可执行=5\nC | 共情=0 | 清晰=0 | 可执行=0"},
+        )
+        self.assertEqual(result["winner_label"], "B")
+        self.assertEqual(result["ranking"][0]["score"], 5.0)
+        self.assertEqual(result["ranking"][-1]["score"], 0.0)
+
     def test_demo_is_scored(self):
         demo = domain.demo()
         self.assertEqual(demo["scored"]["status"], "scored")

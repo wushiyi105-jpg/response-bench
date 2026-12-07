@@ -15,7 +15,7 @@ ID = r"([a-f0-9]{12})"
 
 
 def _json(data: object, code: int = 200) -> tuple[int, str, str]:
-    return code, "application/json; charset=utf-8", json.dumps(data, ensure_ascii=False, indent=2)
+    return code, "application/json; charset=utf-8", json.dumps(data, ensure_ascii=False, indent=2, allow_nan=False)
 
 
 def _html(body: str, code: int = 200) -> tuple[int, str, str]:
@@ -23,7 +23,7 @@ def _html(body: str, code: int = 200) -> tuple[int, str, str]:
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "ResponseBench/0.2.0"
+    server_version = "ResponseBench/0.2.1"
 
     def _send(self, code: int, content_type: str, body: str, headers: dict[str, str] | None = None) -> None:
         data = body.encode("utf-8")
@@ -213,7 +213,7 @@ class Handler(BaseHTTPRequestHandler):
                     "",
                     {"Location": f"/app/evals/{item['id']}?msg={quote(label)}"},
                 )
-            match = re.fullmatch(r"/app/evals/" + ID + r"/ai/(judge|explain|generate|observe)", path)
+            match = re.fullmatch(r"/app/evals/" + ID + r"/ai/(score|judge|explain|generate|observe)", path)
             if match:
                 item = self._record(match.group(1))
                 if not item:

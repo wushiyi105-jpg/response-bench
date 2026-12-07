@@ -55,6 +55,18 @@ class AITest(unittest.TestCase):
         with self.assertRaisesRegex(ai.AIError, "args"):
             ai.parse_output("observe", '{"action":"finish","args":[]}')
 
+    def test_parse_score_requires_structured_rows(self):
+        value = ai.parse_output(
+            "score",
+            '{"scores":[{"label":"A","criteria":{"共情":4.5},"note":"ok"}],"summary":"done"}',
+        )
+        self.assertEqual(value["scores"][0]["label"], "A")
+        self.assertEqual(value["scores"][0]["criteria"], {"共情": 4.5})
+        with self.assertRaisesRegex(ai.AIError, "scores"):
+            ai.parse_output("score", '{"scores":{}}')
+        with self.assertRaisesRegex(ai.AIError, "criteria"):
+            ai.parse_output("score", '{"scores":[{"label":"A","criteria":[]}]}')
+
     def test_invalid_json_and_unknown_capability(self):
         with self.assertRaisesRegex(ai.AIError, "JSON"):
             ai.parse_output("judge", "not json")

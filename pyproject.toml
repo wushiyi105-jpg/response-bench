@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "response-bench"
-version = "0.2.0"
+version = "0.2.1"
 description = "把多模型输出放到同一张盲评表上，用评分、成本与延迟给出可解释的选型"
 requires-python = ">=3.10"
 dependencies = ["cryptography>=42"]

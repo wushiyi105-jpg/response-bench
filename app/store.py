@@ -610,6 +610,7 @@ class Store:
         input_tokens: int,
         output_tokens: int,
         input_data: dict[str, Any] | None = None,
+        record_result: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         conn = self._conn()
         try:
@@ -642,6 +643,13 @@ class Store:
                     _now(),
                 ),
             )
+            if record_result is not None:
+                self._write_record_result(
+                    conn,
+                    claimed["record_id"],
+                    record_result,
+                    expected_version=int(claimed["record_version"]),
+                )
             cursor = conn.execute(
                 "UPDATE ai_pending SET status='completed', finished_at=?, claim_token='', run_id=? "
                 "WHERE id=? AND status='running' AND claim_token=?",

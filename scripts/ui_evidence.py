@@ -69,6 +69,23 @@ class FakeModel:
     def response(self, messages: list[dict]) -> dict:
         system = messages[0].get("content", "")
         user = json.loads(messages[1].get("content", "{}"))
+        if '"scores"' in system:
+            if (user.get("user_input") or {}).get("note") == "fail":
+                return {"scores": []}
+            context = user.get("context") or {}
+            rubric = [row["name"] for row in context.get("rubric", [])]
+            labels = [row["label"] for row in context.get("blind", [])]
+            note = (user.get("user_input") or {}).get("note", "")
+            winner = "C" if note.startswith("第二个") else "B"
+            scores = []
+            for label in labels:
+                high = label == winner
+                criteria = {
+                    name: (5.0 if high else 2.5) if name == "共情" else (4.5 if high else 3.0)
+                    for name in rubric
+                }
+                scores.append({"label": label, "criteria": criteria, "note": f"合成模型对 {label} 的评分"})
+            return {"scores": scores, "summary": f"合成评分选择 {winner}"}
         if '"action"' in system:
             history = user.get("history") or []
             action = ["list_unscored", "cost_compare", "finish"][min(len(history), 2)]
@@ -181,9 +198,16 @@ def main() -> None:
     b_scored = domain.act({"result": b_created}, "score", {"scores": SCORES, "note": "罗总"})
     b_approved = domain.act({"result": b_scored}, "approve", {"note": "罗总"})
     eval_b = store.save(domain.KIND, b_payload, b_approved)
-    c_payload = payload("退款拒绝说明")
+    c_payload = payload()
     eval_c = store.save(domain.KIND, c_payload, domain.create(c_payload))
     local_runs = {cap: ai.preview(store, eval_a, cap)["run"] for cap in ("judge", "explain", "generate", "observe")}
+    try:
+        ai.preview(store, eval_a, "score")
+        missing_score_error = ""
+    except ValueError as exc:
+        missing_score_error = str(exc)
+    if "不可用" not in missing_score_error:
+        raise RuntimeError("local mode did not refuse to fake a model score")
 
     fake = FakeModel()
     Handler.fake = fake
@@ -259,6 +283,43 @@ def main() -> None:
         shot("14-pending-preview-1280.png", f"/app/ai/pending/{pending['id']}", 1280, 900)
         shot("15-pending-preview-390.png", f"/app/ai/pending/{pending['id']}", 390, 844)
 
+        score_pending = ai.preview(store, eval_a, "score", {"note": "按评分项完成盲评"})["pending"]
+        page = browser.new_page(viewport={"width": 1280, "height": 900})
+        page.goto(base + f"/app/ai/pending/{score_pending['id']}", wait_until="networkidle")
+        with page.expect_navigation(wait_until="networkidle"):
+            page.get_by_role("button", name="确认并发送").click()
+        if "/app/ai/runs/" not in page.url:
+            raise RuntimeError(f"score confirmation did not finish: {page.url}")
+        page.screenshot(path=str(out / "27-synthetic-score-run-1280.png"), full_page=True)
+        html_snapshots.append(page.content())
+        overflow.append(page.evaluate("document.documentElement.scrollWidth > window.innerWidth"))
+        record("27-synthetic-score-run-1280.png", "/app/ai/runs/*", out / "27-synthetic-score-run-1280.png")
+        page.close()
+        eval_a = store.get(eval_a["id"])
+        if eval_a["result"].get("score_source") != "model" or eval_a["result"].get("winner_label") != "B":
+            raise RuntimeError("model score did not become the core result")
+        shot("28-model-scored-detail-1280.png", f"/app/evals/{eval_a['id']}", 1280, 1000)
+
+        score_c_pending = ai.preview(store, eval_c, "score", {"note": "第二个合规模型输出"})["pending"]
+        ai.confirm(store, score_c_pending["id"], eval_c)
+        eval_c = store.get(eval_c["id"])
+        if eval_c["result"].get("score_source") != "model" or eval_c["result"].get("winner_label") != "C":
+            raise RuntimeError("second model score did not produce a different core result")
+
+        failure_payload = payload("模型失败评测")
+        eval_d = store.save(domain.KIND, failure_payload, domain.create(failure_payload))
+        failure_pending = ai.preview(store, eval_d, "score", {"note": "fail"})["pending"]
+        try:
+            ai.confirm(store, failure_pending["id"], eval_d)
+            failure_error = ""
+        except ValueError as exc:
+            failure_error = str(exc)
+        failure_record = store.get(eval_d["id"])
+        if not failure_error or failure_record["version"] != 0 or failure_record["result"].get("status") != "awaiting_scores":
+            raise RuntimeError("invalid model score did not fail closed")
+        if store.get_pending(failure_pending["id"])["status"] != "failed":
+            raise RuntimeError("failed model score pending was not marked failed")
+
         page = browser.new_page(viewport={"width": 1280, "height": 900})
         page.goto(base + f"/app/ai/pending/{pending['id']}", wait_until="networkidle")
         with page.expect_navigation(wait_until="networkidle"):
@@ -328,7 +389,7 @@ def main() -> None:
         keyboard_url = page.url
         page.close()
 
-        export_url = base + f"/app/evals/{eval_b['id']}/export"
+        export_url = base + f"/app/evals/{eval_a['id']}/export"
         with urllib.request.urlopen(export_url, timeout=10) as response:
             export_bytes = response.read()
         export_path = out / "exports" / "eval-export.json"
@@ -338,7 +399,7 @@ def main() -> None:
         files.append(
             {
                 "name": "exports/eval-export.json",
-                "path": f"/app/evals/{eval_b['id']}/export",
+                "path": f"/app/evals/{eval_a['id']}/export",
                 "bytes": export_path.stat().st_size,
                 "sha256": sha256(export_path),
             }
@@ -398,6 +459,20 @@ def main() -> None:
         "observe_branches": {
             "tools": tools,
             "step_count": len(observe_run["output"].get("steps", [])),
+        },
+        "model_score": {
+            "missing_model_refused": "不可用" in missing_score_error,
+            "main_winner_label": eval_a["result"].get("winner_label"),
+            "main_score_source": eval_a["result"].get("score_source"),
+            "main_scored_by": eval_a["result"].get("scored_by"),
+            "second_task": eval_c["result"].get("task"),
+            "second_winner_label": eval_c["result"].get("winner_label"),
+            "different_core_results": eval_a["result"].get("winner_label") != eval_c["result"].get("winner_label"),
+            "failure_pending_status": store.get_pending(failure_pending["id"])["status"],
+            "failure_record_version": failure_record["version"],
+            "failure_error": failure_error,
+            "export_score_source": export_data["record"]["result"].get("score_source"),
+            "export_winner_label": export_data["record"]["result"].get("winner_label"),
         },
         "local_runs": store.run_counts()["local"],
         "byok_runs": store.run_counts()["byok"],

@@ -1,6 +1,6 @@
 # Response Bench
 
-Blind evaluation of multiple model outputs for one business task, with a weighted rubric, cost/latency comparison, four AI capabilities, BYOK preview/confirm, exports and evidence.
+Blind evaluation of multiple model outputs for one business task, with a weighted rubric, cost/latency comparison, five AI capabilities, BYOK preview/confirm, exports and evidence.
 
 Run:
 

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
 import uuid
 from datetime import datetime, timezone
@@ -16,12 +17,13 @@ from typing import Any
 TITLE = "Response Bench"
 TAGLINE = "把多模型输出放到同一张盲评表上，用评分、成本与延迟给出可解释的选型。"
 KIND = "eval_run"
-VERSION = "0.2.0"
+VERSION = "0.2.1"
 LABELS = "ABCDEF"
 MIN_OUTPUTS = 2
 MAX_OUTPUTS = 6
 
 CAPABILITIES = [
+    {"key": "score", "label": "模型评分", "hint": "模型读取全部盲评输出，按评分项逐项打分；程序校验范围后确定性计算排名，模型结果直接进入评测记录。"},
     {"key": "judge", "label": "判断", "hint": "检查盲评是否完整、评分与成本是否足以支持选型。"},
     {"key": "explain", "label": "解释", "hint": "解释胜出标签的评分、成本与延迟，不把盲评说成绝对质量。"},
     {"key": "generate", "label": "生成", "hint": "生成可编辑的模型选型备忘与逐标签建议。"},
@@ -153,6 +155,8 @@ def _number(value: Any, label: str, low: float, high: float) -> float:
         parsed = float(str(value).strip())
     except (TypeError, ValueError) as exc:
         raise ValueError(f"{label}必须是数字") from exc
+    if not math.isfinite(parsed):
+        raise ValueError(f"{label}必须是有限数字，不能为 NaN 或 Infinity")
     if parsed < low or parsed > high:
         raise ValueError(f"{label}必须在 {low:g} 到 {high:g} 之间")
     return parsed
@@ -375,66 +379,137 @@ def _parse_scores(raw: Any, rubric: list[dict[str, Any]], labels: set[str]) -> d
     return scores
 
 
+def _commit_scores(
+    result: dict[str, Any],
+    parsed: dict[str, dict[str, float]],
+    *,
+    scored_by: str,
+    source: str,
+    raw: str,
+    notes: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    """Deterministically rank a validated score set. Both model and manual paths call this."""
+    if source not in {"model", "manual"}:
+        raise ValueError("评分来源无效")
+    ranking: list[dict[str, Any]] = []
+    for index, model in enumerate(result.get("models", [])):
+        label = LABELS[index]
+        criteria = parsed[label]
+        score = round(sum(criteria[row["name"]] * float(row["weight"]) for row in result["rubric"]), 3)
+        ranking.append(
+            {
+                "label": label,
+                "model": model["name"],
+                "criteria": criteria,
+                "score": score,
+                "cost": model["cost"],
+                "latency": model["latency"],
+            }
+        )
+    ranking.sort(key=lambda item: (-item["score"], item["cost"], item["latency"], item["label"]))
+    winner = ranking[0]
+    runner_up = ranking[1] if len(ranking) > 1 else None
+    history = list(result.get("history") or [])
+    if result.get("ranking"):
+        history = history[-9:] + [
+            {
+                "at": result.get("scored_at", result.get("decided_at", "")),
+                "winner": result.get("winner", ""),
+                "winner_label": result.get("winner_label", ""),
+                "status": result.get("status", ""),
+                "score_source": result.get("score_source", ""),
+            }
+        ]
+    result["ranking"] = ranking
+    result["winner"] = winner["model"]
+    result["winner_label"] = winner["label"]
+    result["margin"] = round(winner["score"] - runner_up["score"], 3) if runner_up else 0.0
+    result["status"] = "scored"
+    result["scored_at"] = now_iso()
+    result["scored_by"] = scored_by[:120]
+    result["score_source"] = source
+    result["scores_raw"] = raw[:8000]
+    result["score_notes"] = {key: str(value)[:500] for key, value in (notes or {}).items()}
+    source_label = "模型" if source == "model" else "手工"
+    result["decision_reason"] = (
+        f"{winner['label']} 以 {winner['score']:.3f} 分胜出（{source_label}评分）；同分时先比成本，再比延迟。"
+        if runner_up
+        else f"只有 {winner['label']} 一条评分（{source_label}）。"
+    )
+    result["summary"] = f"{result['task']}：{winner['label']} 胜出（{winner['score']:.3f} 分，{source_label}评分）"
+    result["history"] = history
+    result.pop("approved_by", None)
+    result.pop("approved_at", None)
+    result["checks"] = checks(result)
+    return result
+
+
+def parse_model_scores(value: Any, rubric: list[dict[str, Any]], labels: set[str]) -> dict[str, dict[str, float]]:
+    """Validate the model's structured score object before it can touch the record."""
+    rows = value.get("scores") if isinstance(value, dict) else None
+    if not isinstance(rows, list):
+        raise ValueError("模型评分 scores 必须是数组")
+    parsed: dict[str, dict[str, float]] = {}
+    for row in rows:
+        if not isinstance(row, dict):
+            raise ValueError("模型评分项必须是对象")
+        label = str(row.get("label", "")).strip().upper()
+        if label not in labels:
+            raise ValueError(f"模型评分标签不存在：{label}")
+        if label in parsed:
+            raise ValueError(f"模型评分标签重复：{label}")
+        criteria = row.get("criteria")
+        if not isinstance(criteria, dict):
+            raise ValueError(f"{label} 的 criteria 必须是对象")
+        expected = {item["name"] for item in rubric}
+        if set(criteria) != expected:
+            raise ValueError(f"{label} 的评分项必须完整且不能多出未知项")
+        parsed[label] = {name: _score(criteria[name], f"{label}.{name}") for name in expected}
+    missing = labels - set(parsed)
+    if missing:
+        raise ValueError("模型缺少评分标签：" + "、".join(sorted(missing)))
+    return parsed
+
+
+def apply_model_scores(result: dict[str, Any], value: dict[str, Any], scored_by_model: str) -> dict[str, Any]:
+    labels = {item["label"] for item in result.get("blind", [])}
+    parsed = parse_model_scores(value, result.get("rubric", []), labels)
+    notes = {
+        str(row.get("label", "")).upper(): str(row.get("note", ""))
+        for row in value.get("scores", [])
+        if isinstance(row, dict)
+    }
+    return _commit_scores(
+        result,
+        parsed,
+        scored_by=scored_by_model or "unknown",
+        source="model",
+        raw=json.dumps(value, ensure_ascii=False, sort_keys=True, allow_nan=False),
+        notes=notes,
+    )
+
+
 def act(record: dict[str, Any], action: str, form: dict[str, Any] | None = None) -> dict[str, Any]:
     form = form or {}
     result = dict(record["result"])
     if action == "score":
         labels = {item["label"] for item in result.get("blind", [])}
         parsed = _parse_scores(form.get("scores", ""), result.get("rubric", []), labels)
-        ranking: list[dict[str, Any]] = []
-        for index, model in enumerate(result.get("models", [])):
-            label = LABELS[index]
-            criteria = parsed[label]
-            score = round(sum(criteria[row["name"]] * float(row["weight"]) for row in result["rubric"]), 3)
-            ranking.append(
-                {
-                    "label": label,
-                    "model": model["name"],
-                    "criteria": criteria,
-                    "score": score,
-                    "cost": model["cost"],
-                    "latency": model["latency"],
-                }
-            )
-        ranking.sort(key=lambda item: (-item["score"], item["cost"], item["latency"], item["label"]))
-        winner = ranking[0]
-        runner_up = ranking[1] if len(ranking) > 1 else None
-        history = list(result.get("history") or [])
-        if result.get("ranking"):
-            history = history[-9:] + [
-                {
-                    "at": result.get("scored_at", result.get("decided_at", "")),
-                    "winner": result.get("winner", ""),
-                    "winner_label": result.get("winner_label", ""),
-                    "status": result.get("status", ""),
-                }
-            ]
-        result["ranking"] = ranking
-        result["winner"] = winner["model"]
-        result["winner_label"] = winner["label"]
-        result["margin"] = round(winner["score"] - runner_up["score"], 3) if runner_up else 0.0
-        result["status"] = "scored"
-        result["scored_at"] = now_iso()
-        result["scored_by"] = _text(form.get("note", ""), "评分人", 120, required=False) or "本机评审人"
-        result["scores_raw"] = str(form.get("scores", ""))[:4000]
-        result["decision_reason"] = (
-            f"{winner['label']} 以 {winner['score']:.3f} 分胜出；同分时先比成本，再比延迟。"
-            if runner_up
-            else f"只有 {winner['label']} 一条评分。"
+        return _commit_scores(
+            result,
+            parsed,
+            scored_by=_text(form.get("note", ""), "评分人", 120, required=False) or "本机评审人",
+            source="manual",
+            raw=str(form.get("scores", "")),
         )
-        result["summary"] = f"{result['task']}：{winner['label']} 胜出（{winner['score']:.3f} 分）"
-        result["history"] = history
-        result.pop("approved_by", None)
-        result.pop("approved_at", None)
-        result["checks"] = checks(result)
-        return result
     if action == "approve":
         if not result.get("ranking") or not result.get("winner"):
             raise ValueError("尚未完成评分，不能采用")
         result["status"] = "approved"
         result["approved_by"] = _text(form.get("note", ""), "采用人", 120, required=False) or "本机评审人"
         result["approved_at"] = now_iso()
-        result["summary"] = f"{result['task']}：已采用 {result['winner_label']}（{result['winner']}）"
+        source_label = "模型" if result.get("score_source") == "model" else "手工"
+        result["summary"] = f"{result['task']}：已采用 {result['winner_label']}（{result['winner']}，{source_label}评分）"
         result["checks"] = checks(result)
         return result
     if action == "archive":
@@ -505,6 +580,8 @@ def run_tool(item: dict[str, Any], name: str, args: dict[str, Any] | None = None
 
 
 def local_output(capability: str, item: dict[str, Any]) -> dict[str, Any]:
+    if capability == "score":
+        raise ValueError("模型评分不可用：未配置 BYOK。请使用手工评分并保留 manual 标记，不能用本地规则冒充模型评分。")
     result = item["result"]
     blind = result.get("blind", [])
     ranking = result.get("ranking", [])
