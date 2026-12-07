@@ -84,7 +84,7 @@ class WebTest(unittest.TestCase):
                 self.assertIn(needle, body)
         status, _, body = self.request("GET", "/api/health")
         self.assertEqual(status, 200)
-        self.assertEqual(json.loads(body)["version"], "0.2.0")
+        self.assertEqual(json.loads(body)["version"], "0.2.1")
 
     def test_create_detail_hides_models_before_score_and_export_sanitizes(self):
         eval_id = self.create_eval()
