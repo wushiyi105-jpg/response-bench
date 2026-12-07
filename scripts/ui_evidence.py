@@ -337,7 +337,7 @@ def main() -> None:
         export_data = json.loads(export_bytes)
         files.append(
             {
-                "name": "eval-export.json",
+                "name": "exports/eval-export.json",
                 "path": f"/app/evals/{eval_b['id']}/export",
                 "bytes": export_path.stat().st_size,
                 "sha256": sha256(export_path),
