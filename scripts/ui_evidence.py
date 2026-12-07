@@ -279,11 +279,10 @@ def main() -> None:
         shot("12-local-judge-run-1280.png", f"/app/ai/runs/{local_runs['judge']['id']}", 1280, 900)
         shot("13-local-observe-run-1280.png", f"/app/ai/runs/{local_runs['observe']['id']}", 1280, 900)
 
-        pending = ai.preview(store, eval_a, "judge", {"note": "请检查盲评完整性"})["pending"]
-        shot("14-pending-preview-1280.png", f"/app/ai/pending/{pending['id']}", 1280, 900)
-        shot("15-pending-preview-390.png", f"/app/ai/pending/{pending['id']}", 390, 844)
-
         score_pending = ai.preview(store, eval_a, "score", {"note": "按评分项完成盲评"})["pending"]
+        shot("14-pending-preview-1280.png", f"/app/ai/pending/{score_pending['id']}", 1280, 900)
+        shot("15-pending-preview-390.png", f"/app/ai/pending/{score_pending['id']}", 390, 844)
+
         page = browser.new_page(viewport={"width": 1280, "height": 900})
         page.goto(base + f"/app/ai/pending/{score_pending['id']}", wait_until="networkidle")
         with page.expect_navigation(wait_until="networkidle"):
@@ -320,6 +319,7 @@ def main() -> None:
         if store.get_pending(failure_pending["id"])["status"] != "failed":
             raise RuntimeError("failed model score pending was not marked failed")
 
+        pending = ai.preview(store, eval_a, "judge", {"note": "请检查盲评完整性"})["pending"]
         page = browser.new_page(viewport={"width": 1280, "height": 900})
         page.goto(base + f"/app/ai/pending/{pending['id']}", wait_until="networkidle")
         with page.expect_navigation(wait_until="networkidle"):
